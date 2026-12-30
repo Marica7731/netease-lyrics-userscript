@@ -19,9 +19,36 @@ function fixture(reply) {
         }
     };
     vm.runInNewContext(source.replace('Utils.waitForDOMReady(main);',
-        'Object.assign(globalThis, { batchFetchFirstSong, batchReadLyricResponse, batchFormatRetryQueries, batchGoogleLyricsUrl, batchLogs, batchWriteClipboard, batchAssFiles });'), context);
+        'Object.assign(globalThis, { plainSongText, batchFetchFirstSong, batchReadLyricResponse, batchFormatRetryQueries, batchGoogleLyricsUrl, batchLogs, batchWriteClipboard, batchAssFiles });'), context);
     return context;
 }
+
+test('纯文本保留歌名和段落，缺歌手省略整行，空歌名不能复制', () => {
+    const { plainSongText } = fixture();
+    const body = 'line 1\n\n　line 2';
+    assert.equal(plainSongText(' <A> ', '甲', body), '歌名：<A>\n歌手：甲\n\n' + body);
+    assert.equal(plainSongText('B', '  ', body), '歌名：B\n\n' + body);
+    assert.equal(plainSongText('  ', '甲', body), '');
+});
+
+test('补查尖括号曲名仍检查完整标题，简繁及德文异写仍要求联合署名', async () => {
+    const terms = [];
+    const api = fixture((path, params) => {
+        if (!path.includes('cloudsearch')) return { lrc: { lyric: '[00:00]fixture' } };
+        terms.push(params.s);
+        const songs = params.s === '甲のTitle' ? [
+            { id: 1, name: 'Title', ar: ['歌手'] },
+            { id: 2, name: '<甲>のTitle', ar: ['歌手'] }
+        ] : [
+            { id: 3, name: 'weiß ~雾~', ar: ['歌手'] },
+            { id: 4, name: 'weiβ ~雾~', ar: ['乙', '歌手'] }
+        ];
+        return { result: { songs } };
+    });
+    assert.equal((await api.batchFetchFirstSong('＜甲＞のTitle - 歌手')).id, 2);
+    assert.deepEqual(terms, ['＜甲＞のTitle', '甲のTitle']);
+    assert.equal((await api.batchFetchFirstSong('weiß 〜霧〜 - 歌手 † 乙')).id, 4);
+});
 
 test('保留完整歌名，兼容合作署名、作品注记、假名注音和重制标签', async () => {
     const cases = [

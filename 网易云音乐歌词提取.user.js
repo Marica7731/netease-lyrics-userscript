@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         网易云音乐歌词提取
 // @namespace    https://github.com/
-// @version      1.20
-// @description  网易云音乐歌词提取、批量搜索和 ASS/SRT 导出，Uta-Net、AWA 和 UtaTen 歌曲页复制纯文本歌词
+// @version      1.21
+// @description  网易云音乐歌词提取、批量搜索和 ASS/SRT 导出，Uta-Net、AWA、UtaTen 和 JOYSOUND 歌曲页复制纯文本歌词
 // @author       豆包和我 / Marica7731
 // @homepageURL  https://github.com/Marica7731/netease-lyrics-userscript
 // @source       https://github.com/Marica7731/netease-lyrics-userscript
@@ -13,6 +13,7 @@
 // @match        https://www.uta-net.com/movie/*
 // @match        https://s.awa.fm/*
 // @match        https://utaten.com/lyric/*
+// @match        https://www.joysound.com/web/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_log
 // @grant        GM_info
@@ -33,7 +34,9 @@
             return initPlainTextCopy('uta-net-copy', () =>
                 document.querySelector('#kashi_area, #kashi-box [itemprop="lyrics"] [itemprop="text"]'));
         case 's.awa.fm':
-            return initPlainTextCopy('awa-lyrics-copy', findAwaLyrics, { isAwa: true });
+            return initPlainTextCopy('awa-lyrics-copy', findAwaLyrics, { dynamic: true });
+        case 'www.joysound.com':
+            return initPlainTextCopy('joysound-copy', findJoysoundLyrics, { dynamic: true });
         case 'utaten.com':
             return initPlainTextCopy('utaten-copy', () =>
                 document.querySelector('.lyricBody .hiragana'), { prepare: prepareUtaTen });
@@ -62,11 +65,58 @@
         }
     }
 
-    function initPlainTextCopy(buttonId, findArea, { isAwa = false, prepare } = {}) {
+    function findJoysoundLyrics() {
+        if (!/^\/web\/search\/song\/\d+\/?$/.test(location.pathname)) return null;
+        // 折叠时全文仍在正文节点，外层还包含「歌詞」、打印和展开按钮。
+        const area = document.querySelector('#lyrics .whitespace-pre-line > div:first-child');
+        return area?.textContent.trim() ? area : null;
+    }
+
+    function plainSongInfo() {
+        const clean = text => (text || '').replace(/\s+/g, ' ').trim();
+        const names = nodes => [...new Set([...nodes].map(n => clean(n.textContent))
+            .filter(name => name && !/^(?:未知(?:歌手)?|不明|unknown(?: artist)?|[-ー—]+)$/i.test(name)))].join('、');
+        if (location.hostname === 'utaten.com') {
+            const heading = document.querySelector('.newLyricTitle__main')?.cloneNode(true);
+            heading?.querySelectorAll('.newLyricTitle_afterTxt, rt, rp').forEach(n => n.remove());
+            return {
+                title: clean(heading?.textContent),
+                artist: names(document.querySelectorAll('.newLyricWork__name h3, .newLyricWork__name > a'))
+            };
+        }
+        if (location.hostname === 'www.uta-net.com') {
+            const heading = document.querySelector('.kashi-title, #kashi-box [itemprop="name"], h2[itemprop="name"]');
+            const artists = document.querySelectorAll('a[itemprop="byArtist"], [itemprop="recordedAs"] a[href^="/artist/"]');
+            return { title: clean(heading?.textContent), artist: names(artists) };
+        }
+        // JOYSOUND 和 AWA 的歌手链接在标题附近，避免取到推荐列表里的其他歌手。
+        const joy = location.hostname === 'www.joysound.com';
+        const heading = document.querySelector('main h1') || document.querySelector('h1');
+        const title = clean(heading?.textContent);
+        let artist = '';
+        let block = heading;
+        for (let level = 0; level < 3 && block?.parentElement; level++) {
+            block = block.parentElement;
+            if (block.matches('main, body') || block.querySelector('#lyrics, h2')) break;
+            artist = names(block.querySelectorAll(joy ? 'a[href*="/web/search/artist/"]' : 'a[href*="/artist/"]'));
+            if (artist) break;
+        }
+        return { title, artist };
+    }
+
+    function plainSongText(title, artist, lyrics) {
+        const name = title.trim();
+        if (!name) return '';
+        const lines = ['歌名：' + name];
+        if (artist?.trim()) lines.push('歌手：' + artist.trim());
+        return [...lines, '', lyrics].join('\n');
+    }
+
+    function initPlainTextCopy(buttonId, findArea, { dynamic = false, prepare } = {}) {
         let lastTrack, lastArea, lastText;
         function currentArea() {
             const area = findArea();
-            if (!isAwa || !area) return area;
+            if (!dynamic || !area) return area;
             // 路由已切换、旧段落还未替换时，不把上一首复制到剪贴板。
             if (lastTrack !== location.pathname && area === lastArea && area.textContent === lastText) return null;
             lastTrack = location.pathname;
@@ -88,7 +138,7 @@
             button.dataset.track = location.pathname;
             button.type = 'button';
             button.textContent = '复制';
-            button.title = '复制歌词纯文本';
+            button.title = '复制歌名、歌手和歌词正文';
             button.style.cssText = 'position:fixed;right:20px;top:72px;z-index:9999998;padding:9px 18px;border:0;border-radius:6px;background:#1677ff;color:white;font:14px sans-serif;cursor:pointer;box-shadow:0 2px 8px #0002;';
             let timer;
             function notify(message) {
@@ -103,8 +153,12 @@
                 copy?.querySelectorAll('script,style,noscript,rt,rp,button,[hidden],[aria-hidden="true"]').forEach(node => node.remove());
                 copy?.querySelectorAll('br').forEach(br => br.replaceWith('\n'));
                 copy?.querySelectorAll('p,div').forEach(block => block.append('\n'));
-                const text = copy?.textContent.replace(/\r\n?/g, '\n').replace(/^\n+|\n+$/g, '');
-                if (!text?.trim()) return notify('未找到歌词');
+                const lyrics = copy?.textContent.replace(/\r\n?/g, '\n').replace(/^\n+|\n+$/g, '');
+                if (!lyrics?.trim()) return notify('未找到歌词');
+                const info = plainSongInfo();
+                const title = info.title || window.prompt('页面未识别出歌名，请填写歌名后复制', '');
+                const text = plainSongText(title || '', info.artist, lyrics);
+                if (!text) return notify('缺少歌名，未复制');
                 try {
                     notify('复制中…');
                     await batchWriteClipboard(text);
@@ -124,8 +178,8 @@
             document.body.appendChild(button);
             return true;
         };
-        if (isAwa) {
-            // AWA 站内切歌可能不刷新文档，歌词会随路由异步替换。
+        if (dynamic) {
+            // AWA、JOYSOUND 站内切歌可能不刷新文档，歌词会随路由异步替换。
             mount();
             const observer = new MutationObserver(mount);
             observer.observe(document.body, { childList: true, subtree: true, characterData: true });
@@ -1651,6 +1705,8 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
 
     function batchArtistKey(value) {
         const key = batchNormalizeArtist(value).replace(/奧/g, '奥');
+        if (key === 'たまぁずp') return 'たまぁず';
+        if (value.normalize('NFKC').trim().toLowerCase() === 'ika_mo') return 'ika';
         if (key === 'vflower') return 'flower';
         if (key === '重音てとsv') return '重音てと';
         return key;
@@ -1658,7 +1714,7 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
 
     function batchArtistParts(value) {
         return value.normalize('NFKC')
-            .split(/\s*(?:[,、&+\/=×()]|\b(?:feat(?:uring)?|ft|starring|with|meets|cv)\b\.?)\s*/i)
+            .split(/\s*(?:[,、&+\/=×†()]|\b(?:feat(?:uring)?|ft|starring|with|meets|cv)\b\.?)\s*/i)
             .map(part => part.trim()).filter(Boolean);
     }
 
@@ -1703,6 +1759,15 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
                 batchArtistKey(matchText) === artists.map(a => batchArtistKey(a.name || a)).join('')) {
             return { total: 1, artistHits: 1, guestMatch: true };
         }
+        // 有些条目只列成员。整组成员一致时才按团名接受，不能只命中一人。
+        const members = {
+            happyclover: ['花守ゆみり', '白石晴香', '安野希世乃', '山村響', '吉岡茉祐'],
+            '歌組雪月花': ['原田ひとみ', '茅野愛衣', '小倉唯']
+        };
+        const group = batchArtistKey(matchText);
+        if (Object.hasOwn(members, group) && members[group].every(person => names.has(batchArtistKey(person)))) {
+            return { total: members[group].length, artistHits: members[group].length, guestMatch: true };
+        }
         const roster = batchArtistRoster(matchText);
         if (roster.length > 1) {
             const artistHits = roster.filter(aliases => aliases.some(name => names.has(name))).length;
@@ -1724,7 +1789,8 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
             const key = batchArtistKey(part);
             return matches(key, terms.get(key) || []) || part.split('・').some(p => names.has(batchArtistKey(p)));
         });
-        return { total: terms.size, artistHits, guestMatch: guestMatch && primaryMatch };
+        const joint = matchText.includes('†');
+        return { total: terms.size, artistHits, guestMatch: guestMatch && primaryMatch && (!joint || artistHits === terms.size) };
     }
 
     function batchFeaturedArtists(value) {
@@ -1735,24 +1801,29 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
         return batchArtistParts(names);
     }
 
+    function batchTitleKey(value) {
+        // 德文 weiß 在曲库中也会误写成 weiβ。只折叠相同词尾，保留独立的希腊字母。
+        return batchNormalizeArtist(value).replace(/霧/g, '雾').replace(/weiβ/g, 'weiss').replace(/ß/g, 'ss');
+    }
+
     function batchTitleRank(song, title) {
-        const wanted = batchNormalizeArtist(title);
+        const wanted = batchTitleKey(title);
         if (!wanted) return song.name === title ? 3 : 0;
         const name = song.name.normalize('NFKC').trim();
-        if (batchNormalizeArtist(name) === wanted) return 3;
+        if (batchTitleKey(name) === wanted) return 3;
         // 副标题可能代表独立作品，不能只按分隔符前的部分命中。
         if (/[-~〜(\[]\s*(?:(?:love|another)\s+story\b|第[一二三四五六七八九十百\d]+[章話部])/i.test(name)) return 0;
         if (/\([^)]*$|\[[^\]]*$/.test(name)) return 0;
         const base = name.replace(/\s*(?:[([【「]|[~〜]|\s[-–—]\s|(?:originally performed by|covered by)\s).*$/i, '');
-        if (batchNormalizeArtist(base) === wanted) return 2;
+        if (batchTitleKey(base) === wanted) return 2;
         const clean = name.replace(/\s*\[\d{4} remaster(?:ed)?\]$/i, '')
             .replace(/(\p{Script=Han})\([\p{Script=Hiragana}]+\)/gu, '$1')
             .replace(/\s+feat(?:uring)?\.?\s+.+$/i, '');
-        const key = batchNormalizeArtist(clean);
+        const key = batchTitleKey(clean);
         if (key === wanted || (wanted.length >= 8 && /[ァ-ヶ]ー?$/.test(title)
             && key.replace(/ー$/, '') === wanted.replace(/ー$/, ''))) return 2;
         const aliases = [song.tns, song.alias, song.alia, song.transNames].flat().filter(Boolean);
-        return aliases.some(alias => batchNormalizeArtist(alias) === wanted) ? 1 : 0;
+        return aliases.some(alias => batchTitleKey(alias) === wanted) ? 1 : 0;
     }
 
     function batchCover(name) {
@@ -1803,12 +1874,15 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
     }
 
     function batchIsAlternateVersion(songName) {
-        if (/\b(?:radio\s+edit|anime\s+ver(?:sion)?)\b/i.test(songName.normalize('NFKC'))) return true;
+        if (/\b(?:radio\s+edit|(?:tv\s*animation|anime)\s+ver(?:sion)?|without\s+vocals?)\b/i.test(songName.normalize('NFKC'))) return true;
         return /(?:\b(?:tv|short|game|on\s*air)\s*(?:version|ver\.?|size|edit|サイズ)\b|\b(?:live|karaoke|off\s*vocal|instrumental|remix)\b|テレビサイズ|TVサイズ|ゲーム(?:版|ver)|ショート(?:バージョン|ver)|オルゴール|カラオケ|伴奏|八音盒|纯音乐|双声道版|Originally\s+Performed\s+By)/i.test(songName.normalize('NFKC'));
     }
 
     function batchSearchTerms(title, matchText) {
         const searches = [title];
+        // 书名括号在部分索引中会切断关键词。保留括号内的字，补查后仍核对完整歌名。
+        const unwrapped = title.replace(/[<＜]([^<>＜＞]+)[>＞]/g, '$1');
+        if (unwrapped !== title) searches.push(unwrapped);
         const artists = batchArtistParts(matchText);
         if (artists.length) {
             const suffix = title.split(/[／/]/).pop().trim();
@@ -2280,7 +2354,7 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
                     const result = await batchFetchCandidate(song);
                     if (batchResults[index] !== item) return;
                     if (!result.ass) throw new Error(result.reason || '未获取到歌词');
-                    batchResults[index] = { query: item.query, ...result, manual: true };
+                    batchResults[index] = { query: item.query, ...result, manual: true, original: item };
                     updatePartialActions(batchResults, index);
                     if (view === 'choices' && !list.childElementCount) showView(errors.childElementCount ? 'errors' : 'song-links');
                     const count = batchResults.filter(entry => entry.ass).length;
@@ -2303,6 +2377,7 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
                 options.replaceChildren();
                 if (!item) return;
                 const term = filter.value.trim().toLowerCase();
+                const credit = batchParseSearchInput(item.query).matchText;
                 for (const song of item.alternatives) {
                     const artists = batchArtistNames(song);
                     const album = song.al?.name || song.album?.name || '';
@@ -2318,6 +2393,10 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
                     const error = item.failures?.get(song.id);
                     if (error) info.append(element('div', error + '，可换一首或重试', 'nl-error'));
                     row.append(info);
+                    if (credit) {
+                        const score = batchMatchScore(song, credit);
+                        if (!score.artistHits || !score.guestMatch) row.append(element('span', '署名不符', 'nl-tag'));
+                    }
                     if (batchCover(song.name)) row.append(element('span', '翻唱 / 混音', 'nl-tag'));
                     const pick = element('button', item.trying === song.id ? '获取中…' : error ? '重试' : '选用', 'nl-primary');
                     pick.disabled = pending.has(item);
@@ -2381,16 +2460,31 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
                     const title = detail(item, item.name + ' - ' + item.artists);
                     title.className = 'nl-space';
                     row.append(element('small', (index + 1) + '.'), title);
-                    if (item.manual) row.append(element('span', '手动选用', 'nl-tag'));
+                    if (item.manual) {
+                        const info = element('div', '', 'nl-space');
+                        info.append(title, element('div', '手动选用 · 原词 ' + item.query));
+                        row.append(info);
+                        const undo = element('button', '撤销选用');
+                        undo.onclick = () => {
+                            if (batchResults[index] !== item) return;
+                            batchResults[index] = item.original;
+                            updatePartialActions(batchResults, index);
+                            showView('choices');
+                            selectItem(item.original);
+                            batchLog(`第 ${index + 1} 首「${item.query}」撤销选用，已移回待选`);
+                        };
+                        row.append(undo);
+                    }
                     if (!item.hasTimestamps) row.append(element('span', '估算时间', 'nl-tag'));
                     place(songLinks, 'result', row);
                 } else {
                     if (item.alternatives?.length) {
-                        const credit = batchParseSearchInput(item.query).matchText;
+                        const { title, matchText: credit } = batchParseSearchInput(item.query);
                         const ranked = item.alternatives.map(song => ({
-                            song, hits: batchMatchScore(song, credit).artistHits, cover: batchCover(song.name)
+                            song, hits: batchMatchScore(song, credit).artistHits, cover: batchCover(song.name),
+                            rank: batchTitleRank(song, item.searchTitle || title)
                         }));
-                        ranked.sort((a, b) => b.hits - a.hits || Number(a.cover) - Number(b.cover));
+                        ranked.sort((a, b) => b.hits - a.hits || Number(a.cover) - Number(b.cover) || b.rank - a.rank);
                         item.alternatives = ranked.map(option => option.song);
                         const choice = element('button', label);
                         choice.append(element('div', item.alternatives.length + ' 个版本'));
@@ -2580,6 +2674,8 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
             };
             copyAss.onclick = () => {
                 const contents = batchResults.filter(item => item.ass).map(item => item.ass);
+                const missed = batchResults.filter(item => !item.ass).map(item => item.query);
+                if (missed.length) batchLog(`复制时未获取 ${missed.length} 首：${missed.join('；')}`);
                 return copyText(contents.join('\n\n'), contents.length + ' 首 ASS 正文');
             };
             copyLog.onclick = () => copyText(batchLogs.join('\n'), batchLogs.length + ' 行日志');
