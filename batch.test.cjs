@@ -112,22 +112,23 @@ test('复制等待管理器回调，超时不报成功，重复歌曲的压缩�
     assert.equal(new Set(files.map(file => file.name)).size, 3);
 });
 
-test('Google 搜索沿用原搜索词的歌名部分，保留符号且不带歌手或网站限制', () => {
+test('Google 搜索带上指定歌手，保留符号，未填歌手时只带歌名和歌词', () => {
     const api = fixture();
-    for (const [input, title] of [
-        ['じゃあね。 - KEISUKE', 'じゃあね。'],
-        ['Sea glass - 甘葛すもあ', 'Sea glass'],
+    for (const [input, expected] of [
+        ['じゃあね。 - KEISUKE', 'じゃあね。 KEISUKE'],
+        ['Sea glass - 甘葛すもあ', 'Sea glass 甘葛すもあ'],
         ['Merry Christmas without You', 'Merry Christmas without You'],
         ['Snow halation', 'Snow halation'],
-        ["Burnin' X'mas - T.M.Revolution", "Burnin' X'mas"],
-        ['Snow fairy - FUNKIST', 'Snow fairy'],
-        ['Snow fairy\tFUNKIST', 'Snow fairy'],
-        ['A+B & C# / 100% - 甲 feat. 乙', 'A+B & C# / 100%'],
+        ["Burnin' X'mas - T.M.Revolution", "Burnin' X'mas T.M.Revolution"],
+        ['Snow fairy - FUNKIST', 'Snow fairy FUNKIST'],
+        ['Snow fairy\tFUNKIST', 'Snow fairy FUNKIST'],
+        ['A+B & C# / 100% - 甲 feat. 乙', 'A+B & C# / 100% 甲 feat. 乙'],
+        ['曲名 - A & B #1', '曲名 A & B #1'],
         ['生日快乐', '生日快乐']
     ]) {
         const url = new URL(api.batchGoogleLyricsUrl(input));
         assert.equal(url.origin + url.pathname, 'https://www.google.com/search');
-        assert.deepEqual([...url.searchParams], [['q', title + ' 歌词']]);
+        assert.deepEqual([...url.searchParams], [['q', expected + ' 歌词']]);
         assert.equal(url.hash, '');
     }
 });
@@ -154,7 +155,7 @@ test('含空格的歌名整行搜索，优先完整匹配，未命中也不按�
     }
 });
 
-test('空格分隔的歌名和歌手经候选核对后，Google 只带歌名，重试仍用原词', async () => {
+test('空格分隔的歌名和歌手经候选核对后，Google 保留歌手一次，重试仍用原词', async () => {
     for (const [title, artist] of [['メリクリ', 'BoA'], ['Snow fairy', 'FUNKIST'],
         ['シュガーソングとビターステップ', 'UNISON SQUARE GARDEN']]) {
         const query = title + ' ' + artist;
@@ -167,8 +168,8 @@ test('空格分隔的歌名和歌手经候选核对后，Google 只带歌名，�
         });
         await assert.rejects(api.batchFetchFirstSong(query), err => {
             assert.match(err.message, /未收录/);
-            const url = new URL(api.batchGoogleLyricsUrl(query, err.searchTitle));
-            assert.equal(url.searchParams.get('q'), title + ' 歌词');
+            const url = new URL(api.batchGoogleLyricsUrl(query));
+            assert.equal(url.searchParams.get('q'), query + ' 歌词');
             assert.equal(api.batchFormatRetryQueries([{ query, error: err.message }]), query);
             return true;
         });

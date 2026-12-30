@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐歌词提取
 // @namespace    https://github.com/
-// @version      1.21
+// @version      1.22
 // @description  网易云音乐歌词提取、批量搜索和 ASS/SRT 导出，Uta-Net、AWA、UtaTen 和 JOYSOUND 歌曲页复制纯文本歌词
 // @author       豆包和我 / Marica7731
 // @homepageURL  https://github.com/Marica7731/netease-lyrics-userscript
@@ -2192,8 +2192,11 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
             .join('\n');
     }
 
-    function batchGoogleLyricsUrl(query, title = batchParseSearchInput(query).title) {
-        return 'https://www.google.com/search?q=' + encodeURIComponent(title + ' 歌词');
+    function batchGoogleLyricsUrl(query) {
+        // 空格分隔的署名已包含在原词中，不再追加候选歌手。
+        const { title, matchText } = batchParseSearchInput(query);
+        const keywords = [title, matchText, '歌词'].filter(Boolean).join(' ');
+        return 'https://www.google.com/search?q=' + encodeURIComponent(keywords);
     }
 
     function createBatchLyricPanel() {
@@ -2315,7 +2318,7 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
                 el.onclick = event => event.stopPropagation();
                 return el;
             };
-            const google = item => link('Google 搜歌词', batchGoogleLyricsUrl(item.query, item.searchTitle));
+            const google = item => link('Google 搜歌词', batchGoogleLyricsUrl(item.query));
             const detail = (song, name) => link(name, 'https://music.163.com/#/song?id=' + encodeURIComponent(song.id));
             let batchResults = [], selected = null, view = 'choices', copying = false;
             let pauseRequested = false, resumeBatch = null;
