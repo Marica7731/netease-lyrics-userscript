@@ -19,9 +19,16 @@ function fixture(reply) {
         }
     };
     vm.runInNewContext(source.replace('Utils.waitForDOMReady(main);',
-        'Object.assign(globalThis, { plainSongText, batchFetchFirstSong, batchReadLyricResponse, batchFormatRetryQueries, batchGoogleLyricsUrl, batchLogs, batchWriteClipboard, batchAssFiles });'), context);
+        'Object.assign(globalThis, { plainSongText, cleanGeniusText, batchFetchFirstSong, batchReadLyricResponse, batchFormatRetryQueries, batchGoogleLyricsUrl, batchLogs, batchWriteClipboard, batchAssFiles });'), context);
     return context;
 }
+
+test('Genius 去掉重复题注和独立段落标签，保留正文括号、全角空格与空行', () => {
+    const { cleanGeniusText } = fixture();
+    const text = '[例「曲名」歌詞]\n\n[Refrain]\nfirst\n　second\n\n[Verse 2: A]\n[保留]\n\n[Pre-Chorus]\nlast';
+    assert.equal(cleanGeniusText(text), 'first\n　second\n\n[保留]\n\nlast');
+    assert.equal(cleanGeniusText('example [Verse 1]\n[Chorus]'), 'example [Verse 1]');
+});
 
 test('纯文本保留歌名和段落，缺歌手省略整行，空歌名不能复制', () => {
     const { plainSongText } = fixture();

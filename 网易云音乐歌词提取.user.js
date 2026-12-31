@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         网易云音乐歌词提取
 // @namespace    https://github.com/
-// @version      1.22
-// @description  网易云音乐歌词提取、批量搜索和 ASS/SRT 导出，Uta-Net、AWA、UtaTen 和 JOYSOUND 歌曲页复制纯文本歌词
+// @version      1.23
+// @description  网易云音乐歌词提取、批量搜索和 ASS/SRT 导出，Uta-Net、AWA、UtaTen、JOYSOUND 和 Genius 歌曲页复制纯文本歌词
 // @author       豆包和我 / Marica7731
 // @homepageURL  https://github.com/Marica7731/netease-lyrics-userscript
 // @source       https://github.com/Marica7731/netease-lyrics-userscript
@@ -14,6 +14,7 @@
 // @match        https://s.awa.fm/*
 // @match        https://utaten.com/lyric/*
 // @match        https://www.joysound.com/web/*
+// @match        https://genius.com/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_log
 // @grant        GM_info
@@ -37,9 +38,11 @@
             return initPlainTextCopy('awa-lyrics-copy', findAwaLyrics, { dynamic: true });
         case 'www.joysound.com':
             return initPlainTextCopy('joysound-copy', findJoysoundLyrics, { dynamic: true });
+        case 'genius.com':
+            return initPlainTextCopy('genius-lyrics-copy', findGeniusLyrics, { dynamic: true, read: readGeniusLyrics });
         case 'utaten.com':
             return initPlainTextCopy('utaten-copy', () =>
-                document.querySelector('.lyricBody .hiragana'), { prepare: prepareUtaTen });
+                document.querySelector('.lyricBody .hiragana'), { read: area => readPlainLyrics(area, prepareUtaTen) });
     }
 
     function findAwaLyrics() {
@@ -72,10 +75,47 @@
         return area?.textContent.trim() ? area : null;
     }
 
+    function findGeniusLyrics() {
+        if (!/-lyrics\/?$/i.test(location.pathname)) return null;
+        return document.querySelector('#lyrics-root [data-lyrics-container="true"]');
+    }
+
+    function readGeniusLyrics(area) {
+        // 歌词块之间有推荐、广告和空占位。点击时重新取所有块，保留注释链接中的原文。
+        const root = area.closest('#lyrics-root');
+        const blocks = root.querySelectorAll('[data-lyrics-container="true"]');
+        const parts = [];
+        for (const block of blocks) {
+            if (block.closest('[hidden],[aria-hidden="true"]')) continue;
+            const text = readPlainLyrics(block, copy => {
+                copy.querySelectorAll('[class*="LyricsHeader__"], h2, [role="tooltip"], aside, iframe, svg')
+                    .forEach(node => node.remove());
+            });
+            if (text.trim()) parts.push(text);
+        }
+        return cleanGeniusText(parts.join('\n\n'));
+    }
+
+    function cleanGeniusText(text) {
+        // 只去掉页首重复题注和独立的常见段落标记，保留其他方括号内容。
+        return text.replace(/^\[[^\n]*「[^」]+」歌詞\][ \t]*\n*/u, '')
+            .replace(/^[ \t]*\[(?:(?:pre|post)[ -]?)?(?:chorus|verse|refrain|bridge|intro|outro|interlude|instrumental|hook)(?:\s+\d+)?(?:\s*:[^\]\n]+)?\][ \t]*$/gim, '')
+            .replace(/\n{3,}/g, '\n\n').replace(/^\n+|\n+$/g, '');
+    }
+
     function plainSongInfo() {
         const clean = text => (text || '').replace(/\s+/g, ' ').trim();
         const names = nodes => [...new Set([...nodes].map(n => clean(n.textContent))
             .filter(name => name && !/^(?:未知(?:歌手)?|不明|unknown(?: artist)?|[-ー—]+)$/i.test(name)))].join('、');
+        if (location.hostname === 'genius.com') {
+            const heading = document.querySelector('h1[class*="SongHeader"]') || document.querySelector('h1:not(footer h1)');
+            const header = heading?.parentElement;
+            const credit = header?.querySelector('[class*="__CreditList"]') || header;
+            return {
+                title: clean(heading?.textContent),
+                artist: names(credit?.querySelectorAll('a[href*="/artists/"]') || [])
+            };
+        }
         if (location.hostname === 'utaten.com') {
             const heading = document.querySelector('.newLyricTitle__main')?.cloneNode(true);
             heading?.querySelectorAll('.newLyricTitle_afterTxt, rt, rp').forEach(n => n.remove());
@@ -112,7 +152,17 @@
         return [...lines, '', lyrics].join('\n');
     }
 
-    function initPlainTextCopy(buttonId, findArea, { dynamic = false, prepare } = {}) {
+    function readPlainLyrics(area, prepare) {
+        // 在副本上展开换行，保留段落空行和日文全角空格。
+        const copy = area.cloneNode(true);
+        prepare?.(copy);
+        copy.querySelectorAll('script,style,noscript,rt,rp,button,[hidden],[aria-hidden="true"]').forEach(node => node.remove());
+        copy.querySelectorAll('br').forEach(br => br.replaceWith('\n'));
+        copy.querySelectorAll('p,div').forEach(block => block.append('\n'));
+        return copy.textContent.replace(/\r\n?/g, '\n').replace(/^\n+|\n+$/g, '');
+    }
+
+    function initPlainTextCopy(buttonId, findArea, { dynamic = false, read = readPlainLyrics } = {}) {
         let lastTrack, lastArea, lastText;
         function currentArea() {
             const area = findArea();
@@ -147,13 +197,8 @@
                 timer = setTimeout(() => { button.textContent = '复制'; }, 2000);
             }
             button.onclick = async () => {
-                // 在副本上展开换行，保留段落空行和日文全角空格。
-                const copy = currentArea()?.cloneNode(true);
-                if (copy) prepare?.(copy);
-                copy?.querySelectorAll('script,style,noscript,rt,rp,button,[hidden],[aria-hidden="true"]').forEach(node => node.remove());
-                copy?.querySelectorAll('br').forEach(br => br.replaceWith('\n'));
-                copy?.querySelectorAll('p,div').forEach(block => block.append('\n'));
-                const lyrics = copy?.textContent.replace(/\r\n?/g, '\n').replace(/^\n+|\n+$/g, '');
+                const area = currentArea();
+                const lyrics = area && read(area);
                 if (!lyrics?.trim()) return notify('未找到歌词');
                 const info = plainSongInfo();
                 const title = info.title || window.prompt('页面未识别出歌名，请填写歌名后复制', '');
@@ -179,7 +224,7 @@
             return true;
         };
         if (dynamic) {
-            // AWA、JOYSOUND 站内切歌可能不刷新文档，歌词会随路由异步替换。
+            // 站内切歌可能不刷新文档，歌词会随路由异步替换。
             mount();
             const observer = new MutationObserver(mount);
             observer.observe(document.body, { childList: true, subtree: true, characterData: true });
